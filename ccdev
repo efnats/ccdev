@@ -1287,13 +1287,27 @@ done
 
 # --- Preflight: Remote Dependencies ---
 echo "🔍 Checking remote dependencies on ${SSH_TARGET}…"
-REMOTE_CHECK=$(ssh -o ConnectTimeout=5 "${SSH_TARGET}" \
-  'export PATH="$HOME/.npm-global/bin:$PATH"; MISSING=(); for t in byobu mosh-server claude; do command -v "$t" &>/dev/null || MISSING+=("$t"); done; echo "${MISSING[*]}"' 2>&1)
+# Nur stdout auswerten: ssh schreibt Hinweise wie "Warning: Permanently added …"
+# (erster Kontakt) auf stderr; die dürfen nicht in die Liste der fehlenden Pakete.
+# Die Ausgabe wird zusätzlich auf die bekannten Namen gefiltert.
+remote_missing() {
+  local out
+  out=$(ssh -o ConnectTimeout=5 "${SSH_TARGET}" \
+    'export PATH="$HOME/.npm-global/bin:$PATH"; MISSING=(); for t in byobu mosh-server claude; do command -v "$t" &>/dev/null || MISSING+=("$t"); done; echo "${MISSING[*]}"' 2>"$REMOTE_ERR") || return $?
+  local t found=()
+  for t in $out; do
+    case "$t" in byobu|mosh-server|claude) found+=("$t") ;; esac
+  done
+  echo "${found[*]}"
+}
+REMOTE_ERR=$(mktemp)
+trap 'rm -f "$REMOTE_ERR"' EXIT
+REMOTE_CHECK=$(remote_missing)
 SSH_RC=$?
 
 if [[ "$SSH_RC" -ne 0 ]]; then
   echo "✗ SSH connection to ${SSH_TARGET} failed:" >&2
-  echo "  $REMOTE_CHECK" >&2
+  sed 's/^/  /' "$REMOTE_ERR" >&2
   exit 1
 fi
 
@@ -1356,13 +1370,17 @@ if [[ -n "$REMOTE_CHECK" ]]; then
   # Nochmal prüfen ob Installation erfolgreich war
   echo ""
   echo "🔍 Checking again…"
-  REMOTE_CHECK=$(ssh -o ConnectTimeout=5 "${SSH_TARGET}" \
-    'export PATH="$HOME/.npm-global/bin:$PATH"; MISSING=(); for t in byobu mosh-server claude; do command -v "$t" &>/dev/null || MISSING+=("$t"); done; echo "${MISSING[*]}"' 2>&1)
+  REMOTE_CHECK=$(remote_missing) || {
+    echo "✗ SSH connection to ${SSH_TARGET} failed:" >&2
+    sed 's/^/  /' "$REMOTE_ERR" >&2
+    exit 1
+  }
   if [[ -n "$REMOTE_CHECK" ]]; then
     echo "✗ Installation failed, still missing: $REMOTE_CHECK" >&2
     exit 1
   fi
 fi
+rm -f "$REMOTE_ERR"; trap - EXIT
 echo "  ✓ Remote dependencies OK"
 echo ""
 
